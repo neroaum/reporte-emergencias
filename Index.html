@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emergencias Mantenimiento</title>
+<style>
+  body{font-family:Arial,sans-serif;margin:0;padding:16px;background:#f4f4f5;color:#111}
+  main{max-width:480px;margin:auto}
+  h1{font-size:22px}
+  label{display:block;font-weight:bold;margin:14px 0 6px}
+  input,select,textarea,button{width:100%;box-sizing:border-box;font-size:17px;padding:12px;border:1px solid #bbb;border-radius:8px;background:#fff;color:#111}
+  textarea{min-height:130px}
+  button{background:#b91c1c;color:#fff;font-weight:bold;border:0;margin-top:20px}
+  button:disabled{opacity:.5}
+  .horas{display:flex;gap:10px}.horas div{flex:1}
+  #tecnicos label{font-weight:normal;margin:0;padding:10px;background:#fff;border-bottom:1px solid #ddd}
+  #tecnicos input{width:auto;margin-right:10px;transform:scale(1.4)}
+  .ayuda{font-size:14px;color:#555;margin:4px 0}
+  #mensaje{margin:14px 0;font-weight:bold}
+  button.gris{background:#374151;margin-top:6px}
+  audio{width:100%;margin-top:10px}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>🚨 Reporte de emergencia</h1>
+
+  <form id="acceso">
+    <label for="pin">PIN de acceso</label>
+    <input id="pin" type="password" inputmode="numeric" required>
+    <button>Ingresar</button>
+  </form>
+
+  <form id="reporte" hidden>
+    <label for="fecha">Fecha de la intervención</label>
+    <input id="fecha" type="date" required>
+    <label for="sector">Planta / sector</label>
+    <select id="sector" required></select>
+    <label for="equipo">Equipo</label>
+    <input id="equipo" placeholder="Ej.: Sartén 2" required>
+    <label for="descripcion">¿Qué pasó y qué hicieron?</label>
+    <p class="ayuda">🎤 Tocá el cuadro y usá el micrófono del teclado para dictar.</p>
+    <textarea id="descripcion" maxlength="3000"></textarea>
+    <label>Audio (opcional)</label>
+    <p class="ayuda">Si grabás un audio, no hace falta escribir. Máximo 5 minutos.</p>
+    <button type="button" id="grabar" class="gris">🎙️ Grabar</button>
+    <audio id="escuchar" controls hidden></audio>
+    <button type="button" id="borrar" class="gris" hidden>🗑️ Borrar audio</button>
+    <label>Técnicos</label>
+    <div id="tecnicos"></div>
+    <div class="horas">
+      <div><label for="inicio">Hora inicio</label><input id="inicio" type="time" required></div>
+      <div><label for="fin">Hora fin</label><input id="fin" type="time" required></div>
+    </div>
+    <label for="situacion">¿Cómo quedó?</label>
+    <select id="situacion" required>
+      <option value="">Elegir…</option>
+      <option>Resuelto</option>
+      <option>Arreglo provisorio</option>
+      <option>Pendiente / equipo parado</option>
+    </select>
+    <button id="enviar">Enviar reporte</button>
+  </form>
+
+  <div id="mensaje" role="status"></div>
+</main>
+<script>
+  // PEGÁ ACÁ, entre las comillas, el enlace de Apps Script que termina en /exec
+  const URL_SCRIPT = 'PEGAR_ENLACE_ACA';
+
+  const $ = id => document.getElementById(id);
+  let pin = '', idEnvio = nuevoId();
+
+  function nuevoId() { return Date.now() + '-' + Math.random().toString(36).slice(2, 8); }
+  function hoy() {
+    const d = new Date();
+    return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  }
+  function avisar(texto) { $('mensaje').textContent = texto; }
+
+  async function llamar(cuerpo) {
+    let r;
+    try {
+      // Sin encabezados propios: así Apps Script acepta el pedido desde otra web.
+      const respuesta = await fetch(URL_SCRIPT, { method: 'POST', body: JSON.stringify(cuerpo) });
+      r = await respuesta.json();
+    } catch (err) {
+      throw new Error('sin conexión con el servidor');
+    }
+    if (!r.ok) throw new Error(r.error);
+    return r.resultado;
+  }
+
+  let grabador = null, audio = null, reloj = null, enviando = false;
+
+  function quitarAudio() {
+    audio = null;
+    URL.revokeObjectURL($('escuchar').src);
+    $('escuchar').removeAttribute('src');
+    $('escuchar').hidden = $('borrar').hidden = true;
+    $('grabar').textContent = '🎙️ Grabar';
+  }
+  $('borrar').onclick = quitarAudio;
+
+  $('grabar').onclick = async () => {
+    if (grabador) return grabador.stop();
+    $('grabar').disabled = true;
+    let flujo;
+    try {
+      flujo = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const partes = [];
+      const nuevo = new MediaRecorder(flujo, { audioBitsPerSecond: 32000 });
+      nuevo.ondataavailable = e => partes.push(e.data);
+      nuevo.onstop = () => {
+        clearInterval(reloj);
+        flujo.getTracks().forEach(t => t.stop());
+        grabador = null;
+        audio = new Blob(partes, { type: nuevo.mimeType || partes[0].type });
+        $('escuchar').src = URL.createObjectURL(audio);
+        $('escuchar').hidden = $('borrar').hidden = false;
+        $('grabar').textContent = '🎙️ Grabar de nuevo';
+        $('enviar').disabled = false;
+      };
+      quitarAudio();
+      nuevo.start();
+      grabador = nuevo;
+      $('enviar').disabled = true;
+      let segundos = 0;
+      const mostrar = () => $('grabar').textContent =
+        '⏹️ Detener (' + Math.floor(segundos / 60) + ':' + String(segundos % 60).padStart(2, '0') + ')';
+      mostrar();
+      reloj = setInterval(() => { segundos++; mostrar(); if (segundos >= 300) grabador.stop(); }, 1000);
+      avisar('');
+    } catch (err) {
+      if (flujo) flujo.getTracks().forEach(t => t.stop());
+      avisar('❌ No se pudo grabar. Permití el micrófono y abrí el enlace en Chrome o Safari.');
+    }
+    $('grabar').disabled = false;
+  };
+
+  $('acceso').onsubmit = async e => {
+    e.preventDefault();
+    pin = $('pin').value;
+    avisar('Ingresando…');
+    try {
+      const listas = await llamar({ accion: 'listas', pin });
+      $('sector').replaceChildren(new Option('Elegir…', ''), ...listas.sectores.map(s => new Option(s, s)));
+      $('tecnicos').replaceChildren(...listas.tecnicos.map(t => {
+        const etiqueta = document.createElement('label'), casilla = document.createElement('input');
+        casilla.type = 'checkbox';
+        casilla.value = t;
+        etiqueta.append(casilla, t);
+        return etiqueta;
+      }));
+      $('fecha').value = hoy();
+      $('acceso').hidden = true;
+      $('reporte').hidden = false;
+      avisar('');
+    } catch (err) {
+      avisar('❌ No se pudo ingresar: ' + err.message);
+    }
+  };
+
+  function leerAudio(blob) {
+    return new Promise((ok, error) => {
+      if (!blob) return ok(null);
+      const lector = new FileReader();
+      lector.onload = () => ok({
+        nombre: blob.type.includes('mp4') ? 'audio.m4a' : blob.type.includes('ogg') ? 'audio.ogg' : 'audio.webm',
+        tipo: blob.type.split(';')[0],
+        datos: lector.result.split(',')[1]
+      });
+      lector.onerror = () => error(new Error('no se pudo leer el audio'));
+      lector.readAsDataURL(blob);
+    });
+  }
+
+  $('reporte').onsubmit = async e => {
+    e.preventDefault();
+    if (enviando || grabador) return;
+    const tecnicos = [...document.querySelectorAll('#tecnicos input:checked')].map(c => c.value);
+    if (!tecnicos.length) return avisar('⚠️ Marcá al menos un técnico.');
+    const datos = { pin, id: idEnvio, tecnicos };
+    ['fecha', 'sector', 'equipo', 'descripcion', 'inicio', 'fin', 'situacion'].forEach(c => datos[c] = $(c).value);
+    if (!audio && !datos.descripcion.trim()) return avisar('⚠️ Escribí qué pasó o grabá un audio.');
+    enviando = true;
+    $('enviar').disabled = $('grabar').disabled = $('borrar').disabled = true;
+    avisar('Enviando… no cierres la página.');
+    try {
+      datos.audio = await leerAudio(audio);
+      await llamar({ accion: 'enviar', datos });
+      $('reporte').reset();
+      quitarAudio();
+      $('fecha').value = hoy();
+      idEnvio = nuevoId();
+      avisar('✅ Reporte enviado. ¡Gracias!');
+    } catch (err) {
+      avisar('❌ No se confirmó el envío: ' + err.message + '. Volvé a tocar Enviar.');
+    }
+    enviando = false;
+    $('enviar').disabled = $('grabar').disabled = $('borrar').disabled = false;
+  };
+</script>
+</body>
+</html>
